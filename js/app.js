@@ -460,14 +460,6 @@ async function fetchSensorData(limit = 10) {
 // ==========================================
 // 5. THỜI TIẾT THỰC TẾ & DỰ BÁO 7 NGÀY THEO TỌA ĐỘ GPS TRẠM MASTER
 // ==========================================
-function formatCleanLocationName(rawLocation) {
-  if (!rawLocation) return "Nông trại";
-  return rawLocation
-    .replace(/,\s*Việt Nam$/i, "")
-    .replace(/\s+\d{5,6}(?=,|$)/g, "")
-    .trim();
-}
-
 function mapWeatherCodeToInfo(code) {
   if (code === 0) {
     return { desc: "Trời quang, nắng đẹp", icon: "fa-sun text-amber-400" };
@@ -504,16 +496,15 @@ function mapWeatherCodeToInfo(code) {
 
 function applyWeatherToUI(weatherObj, locationName) {
   if (!weatherObj) return;
-  const cleanLocation = formatCleanLocationName(locationName);
 
   safeSetInnerText("weather-temp", `${weatherObj.temp}°C`);
   safeSetInnerText("weather-desc", weatherObj.description);
-  safeSetInnerText("farm-location", cleanLocation);
+  safeSetInnerText("farm-location", locationName || "Nông trại");
   safeSetInnerText("farm-temp", `${weatherObj.temp} °C`);
   safeSetInnerText("farm-humidity", `${weatherObj.humidity} %`);
   safeSetInnerText("farm-weather-desc", weatherObj.description);
 
-  // Tự động điều chỉnh gợi ý tưới nước theo xác suất mưa ban ngày hôm nay
+  // Tự động điều chỉnh gợi ý tưới nước theo xác suất mưa hôm nay
   const todayForecast = weatherObj.daily && weatherObj.daily[0];
   const rainProb = todayForecast ? todayForecast.rainProb : 0;
   const adviceBox = document
@@ -523,7 +514,7 @@ function applyWeatherToUI(weatherObj, locationName) {
 
   if (adviceBox) {
     if (rainProb >= 60) {
-      adviceBox.innerHTML = `🌧️ Xác suất mưa ban ngày hôm nay cao (<b>${rainProb}%</b>): <b>Hạn chế bật máy bơm</b> để tránh ngập úng rễ sầu riêng.`;
+      adviceBox.innerHTML = `🌧️ Xác suất mưa hôm nay cao (<b>${rainProb}%</b>): <b>Hạn chế bật máy bơm</b> để tránh ngập úng rễ sầu riêng.`;
     } else {
       adviceBox.innerHTML = `☀️ Khung giờ lý tưởng tưới cây hôm nay: <b>06:00 - 08:00 AM</b> hoặc <b>17:00 - 18:30 PM</b> (Khả năng mưa: ${rainProb}%).`;
     }
@@ -554,14 +545,13 @@ async function fetchWeatherByCoords(lat, lng, locationName, masterKey) {
 
     for (let i = 0; i < data.daily.time.length; i++) {
       const dateStr = data.daily.time[i];
+      const dInfo = mapWeatherCodeToInfo(data.daily.weather_code[i]);
       const minT = Math.round(data.daily.temperature_2m_min[i]);
       const maxT = Math.round(data.daily.temperature_2m_max[i]);
+      const rainProb = data.daily.precipitation_probability_max[i] ?? 0;
 
       const hourlyItems = [];
-      const daytimeHums = [];
-      const daytimeRains = [];
-      const daytimeCodes = [];
-
+      const humValues = [];
       if (data.hourly && data.hourly.time) {
         for (let h = 0; h < data.hourly.time.length; h++) {
           const tStr = data.hourly.time[h];
@@ -569,23 +559,15 @@ async function fetchWeatherByCoords(lat, lng, locationName, masterKey) {
             const hourPart = tStr.split("T")[1];
             const hourNum = parseInt(hourPart.split(":")[0], 10);
             const hHum = data.hourly.relative_humidity_2m[h];
-            const hRain = data.hourly.precipitation_probability[h] ?? 0;
-            const hCode = data.hourly.weather_code[h];
-
-            // Chỉ tổng hợp khung giờ ban ngày (06:00 - 18:00) để phản ánh đúng thời tiết trong ngày
-            if (hourNum >= 6 && hourNum <= 18) {
-              daytimeHums.push(hHum);
-              daytimeRains.push(hRain);
-              daytimeCodes.push(hCode);
-            }
+            humValues.push(hHum);
 
             if (hourNum % 3 === 0) {
-              const hInfo = mapWeatherCodeToInfo(hCode);
+              const hInfo = mapWeatherCodeToInfo(data.hourly.weather_code[h]);
               hourlyItems.push({
                 time: hourPart,
                 temp: `${Math.round(data.hourly.temperature_2m[h])}°C`,
                 hum: `${hHum}%`,
-                rain: `${hRain}%`,
+                rain: `${data.hourly.precipitation_probability[h] ?? 0}%`,
                 icon: hInfo.icon,
                 desc: hInfo.desc,
               });
@@ -594,40 +576,16 @@ async function fetchWeatherByCoords(lat, lng, locationName, masterKey) {
         }
       }
 
-      // Chọn trạng thái thời tiết xuất hiện nhiều nhất vào ban ngày thay vì lấy mã xấu nhất cả đêm
-      let dominantCode = data.daily.weather_code[i];
-      if (daytimeCodes.length > 0) {
-        const freq = {};
-        let maxCount = 0;
-        daytimeCodes.forEach((c) => {
-          freq[c] = (freq[c] || 0) + 1;
-          if (freq[c] > maxCount) {
-            maxCount = freq[c];
-            dominantCode = c;
-          }
-        });
-      }
-
-      const dInfo = mapWeatherCodeToInfo(dominantCode);
       const avgHum =
-        daytimeHums.length > 0
-          ? Math.round(
-              daytimeHums.reduce((a, b) => a + b, 0) / daytimeHums.length,
-            )
+        humValues.length > 0
+          ? Math.round(humValues.reduce((a, b) => a + b, 0) / humValues.length)
           : data.current.relative_humidity_2m;
-
-      const avgRainProb =
-        daytimeRains.length > 0
-          ? Math.round(
-              daytimeRains.reduce((a, b) => a + b, 0) / daytimeRains.length,
-            )
-          : (data.daily.precipitation_probability_max[i] ?? 0);
 
       dailyList.push({
         date: dateStr,
         tempRange: `${minT}°C - ${maxT}°C`,
         avgHumidity: `${avgHum}%`,
-        rainProb: avgRainProb,
+        rainProb: rainProb,
         description: dInfo.desc,
         icon: dInfo.icon,
         hourly: hourlyItems,
@@ -635,7 +593,6 @@ async function fetchWeatherByCoords(lat, lng, locationName, masterKey) {
     }
 
     const weatherPayload = {
-      version: 2,
       temp: Number(data.current.temperature_2m).toFixed(1),
       humidity: data.current.relative_humidity_2m,
       description: currentInfo.desc,
@@ -720,17 +677,12 @@ async function openWeatherForecastModal() {
     return;
   }
 
-  const locationName = formatCleanLocationName(master.location);
+  const locationName = master.location || "Nông trại";
   safeSetInnerText("forecast-modal-city", locationName);
 
   let weatherData = master.weather;
 
-  if (
-    !weatherData ||
-    weatherData.version !== 2 ||
-    !weatherData.daily ||
-    weatherData.daily.length === 0
-  ) {
+  if (!weatherData || !weatherData.daily || weatherData.daily.length === 0) {
     container.innerHTML = `
       <div class="text-center py-8 text-slate-400 font-medium animate-pulse text-xs">
         <i class="fa-solid fa-spinner fa-spin text-lg mb-2 text-emerald-400"></i>
@@ -868,13 +820,29 @@ async function sendChatMessage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ message: msg }),
       });
-      const data = await res.json();
+
+      const rawText = await res.text();
+      let data = {};
+      try {
+        data = JSON.parse(rawText);
+      } catch (_) {
+        data = { detail: rawText };
+      }
+
       const loadingEl = document.getElementById(loadingId);
       if (loadingEl) loadingEl.remove();
-      chatContainer.innerHTML += `<div class="bg-slate-700/60 text-slate-200 p-2.5 rounded-xl max-w-[85%]">${data.reply}</div>`;
+
+      if (!res.ok) {
+        const errMsg = data.detail || `Lỗi Server (HTTP ${res.status})`;
+        chatContainer.innerHTML += `<div class="bg-red-900/60 border border-red-500/40 text-red-200 p-2.5 rounded-xl max-w-[85%] text-xs whitespace-pre-line">⚠️ ${errMsg}</div>`;
+      } else {
+        const replyText =
+          data.reply || data.response || "AI không trả về nội dung.";
+        chatContainer.innerHTML += `<div class="bg-slate-700/60 text-slate-200 p-2.5 rounded-xl max-w-[85%] whitespace-pre-line">${replyText}</div>`;
+      }
     } catch (err) {
       const loadingEl = document.getElementById(loadingId);
-      if (loadingEl) loadingEl.innerText = "Lỗi kết nối tới AI!";
+      if (loadingEl) loadingEl.innerText = "Lỗi kết nối tới Server Backend!";
     }
     chatContainer.scrollTop = chatContainer.scrollHeight;
   }
