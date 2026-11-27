@@ -457,46 +457,202 @@ async function fetchSensorData(limit = 10) {
   }
 }
 
-async function fetchWeather(cityName = "Tien Giang") {
-  try {
-    const res = await fetch(
-      `${API_BASE}/weather?city=${encodeURIComponent(cityName)}`,
-    );
-    const data = await res.json();
-    const tempVal =
-      data.temp !== undefined && data.temp !== null
-        ? `${data.temp}°C`
-        : "31.5°C";
-    const descVal = data.description || "Nắng nhẹ, mây rải rác";
+// ==========================================
+// 5. THỜI TIẾT THỰC TẾ & DỰ BÁO 7 NGÀY THEO TỌA ĐỘ GPS TRẠM MASTER
+// ==========================================
+function mapWeatherCodeToInfo(code) {
+  if (code === 0) {
+    return { desc: "Trời quang, nắng đẹp", icon: "fa-sun text-amber-400" };
+  }
+  if (code === 1 || code === 2) {
+    return {
+      desc: "Nắng nhẹ, mây rải rác",
+      icon: "fa-cloud-sun text-amber-300",
+    };
+  }
+  if (code === 3) {
+    return { desc: "Nhiều mây, trời dịu", icon: "fa-cloud text-slate-300" };
+  }
+  if (code === 45 || code === 48) {
+    return { desc: "Có sương mù nhẹ", icon: "fa-smog text-slate-400" };
+  }
+  if ([51, 53, 55, 56, 57].includes(code)) {
+    return { desc: "Mưa phùn nhẹ", icon: "fa-cloud-rain text-blue-300" };
+  }
+  if ([61, 63, 65, 66, 67].includes(code)) {
+    return { desc: "Có mưa rào", icon: "fa-cloud-showers-heavy text-blue-400" };
+  }
+  if ([80, 81, 82].includes(code)) {
+    return { desc: "Mưa rào rải rác", icon: "fa-cloud-sun-rain text-blue-400" };
+  }
+  if ([95, 96, 99].includes(code)) {
+    return {
+      desc: "Mưa dông, có sấm sét",
+      icon: "fa-cloud-bolt text-indigo-400",
+    };
+  }
+  return { desc: "Mây thay đổi", icon: "fa-cloud-sun text-amber-300" };
+}
 
-    safeSetInnerText("weather-temp", tempVal);
-    safeSetInnerText("weather-desc", descVal);
-    safeSetInnerText("farm-temp", tempVal);
-    safeSetInnerText(
-      "farm-humidity",
-      data.humidity ? `${data.humidity} %` : "75 %",
-    );
-    safeSetInnerText("farm-weather-desc", descVal);
-  } catch (err) {
-    console.error("Lỗi thời tiết:", err);
+function applyWeatherToUI(weatherObj, locationName) {
+  if (!weatherObj) return;
+
+  safeSetInnerText("weather-temp", `${weatherObj.temp}°C`);
+  safeSetInnerText("weather-desc", weatherObj.description);
+  safeSetInnerText("farm-location", locationName || "Nông trại");
+  safeSetInnerText("farm-temp", `${weatherObj.temp} °C`);
+  safeSetInnerText("farm-humidity", `${weatherObj.humidity} %`);
+  safeSetInnerText("farm-weather-desc", weatherObj.description);
+
+  // Tự động điều chỉnh gợi ý tưới nước theo xác suất mưa hôm nay
+  const todayForecast = weatherObj.daily && weatherObj.daily[0];
+  const rainProb = todayForecast ? todayForecast.rainProb : 0;
+  const adviceBox = document
+    .querySelector("#farm-weather-desc")
+    ?.closest(".glass")
+    ?.querySelector(".bg-emerald-950\\/40");
+
+  if (adviceBox) {
+    if (rainProb >= 60) {
+      adviceBox.innerHTML = `🌧️ Xác suất mưa hôm nay cao (<b>${rainProb}%</b>): <b>Hạn chế bật máy bơm</b> để tránh ngập úng rễ sầu riêng.`;
+    } else {
+      adviceBox.innerHTML = `☀️ Khung giờ lý tưởng tưới cây hôm nay: <b>06:00 - 08:00 AM</b> hoặc <b>17:00 - 18:30 PM</b> (Khả năng mưa: ${rainProb}%).`;
+    }
   }
 }
 
-// ==========================================
-// 5. DỰ BÁO THỜI TIẾT 7 NGÀY & KHUNG GIỜ
-// ==========================================
-function getWeatherIconClass(iconCode) {
-  if (!iconCode) return "fa-cloud-sun text-amber-400";
-  if (iconCode.startsWith("01")) return "fa-sun text-amber-400";
-  if (iconCode.startsWith("02")) return "fa-cloud-sun text-yellow-300";
-  if (iconCode.startsWith("03") || iconCode.startsWith("04"))
-    return "fa-cloud text-slate-300";
-  if (iconCode.startsWith("09") || iconCode.startsWith("10"))
-    return "fa-cloud-sun-rain text-blue-400";
-  if (iconCode.startsWith("11"))
-    return "fa-cloud-showers-heavy text-indigo-400";
-  if (iconCode.startsWith("13")) return "fa-snowflake text-cyan-300";
-  return "fa-cloud-sun text-amber-400";
+async function fetchWeatherByCoords(lat, lng, locationName, masterKey) {
+  if (lat === undefined || lat === null || lng === undefined || lng === null) {
+    return null;
+  }
+  const numLat = Number(lat);
+  const numLng = Number(lng);
+  if (isNaN(numLat) || isNaN(numLng)) return null;
+
+  safeSetInnerText("weather-desc", "Đang cập nhật...");
+
+  try {
+    const url = `https://api.open-meteo.com/v1/forecast?latitude=${numLat}&longitude=${numLng}&current=temperature_2m,relative_humidity_2m,weather_code&hourly=temperature_2m,relative_humidity_2m,weather_code,precipitation_probability&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&forecast_days=7`;
+    const resp = await fetch(url);
+    const data = await resp.json();
+
+    if (!data || !data.current || !data.daily) {
+      throw new Error("Không có dữ liệu từ API thời tiết");
+    }
+
+    const currentInfo = mapWeatherCodeToInfo(data.current.weather_code);
+    const dailyList = [];
+
+    for (let i = 0; i < data.daily.time.length; i++) {
+      const dateStr = data.daily.time[i];
+      const dInfo = mapWeatherCodeToInfo(data.daily.weather_code[i]);
+      const minT = Math.round(data.daily.temperature_2m_min[i]);
+      const maxT = Math.round(data.daily.temperature_2m_max[i]);
+      const rainProb = data.daily.precipitation_probability_max[i] ?? 0;
+
+      const hourlyItems = [];
+      const humValues = [];
+      if (data.hourly && data.hourly.time) {
+        for (let h = 0; h < data.hourly.time.length; h++) {
+          const tStr = data.hourly.time[h];
+          if (tStr.startsWith(dateStr)) {
+            const hourPart = tStr.split("T")[1];
+            const hourNum = parseInt(hourPart.split(":")[0], 10);
+            const hHum = data.hourly.relative_humidity_2m[h];
+            humValues.push(hHum);
+
+            if (hourNum % 3 === 0) {
+              const hInfo = mapWeatherCodeToInfo(data.hourly.weather_code[h]);
+              hourlyItems.push({
+                time: hourPart,
+                temp: `${Math.round(data.hourly.temperature_2m[h])}°C`,
+                hum: `${hHum}%`,
+                rain: `${data.hourly.precipitation_probability[h] ?? 0}%`,
+                icon: hInfo.icon,
+                desc: hInfo.desc,
+              });
+            }
+          }
+        }
+      }
+
+      const avgHum =
+        humValues.length > 0
+          ? Math.round(humValues.reduce((a, b) => a + b, 0) / humValues.length)
+          : data.current.relative_humidity_2m;
+
+      dailyList.push({
+        date: dateStr,
+        tempRange: `${minT}°C - ${maxT}°C`,
+        avgHumidity: `${avgHum}%`,
+        rainProb: rainProb,
+        description: dInfo.desc,
+        icon: dInfo.icon,
+        hourly: hourlyItems,
+      });
+    }
+
+    const weatherPayload = {
+      temp: Number(data.current.temperature_2m).toFixed(1),
+      humidity: data.current.relative_humidity_2m,
+      description: currentInfo.desc,
+      icon: currentInfo.icon,
+      updatedAt: new Date().toISOString(),
+      daily: dailyList,
+    };
+
+    const targetKey =
+      masterKey ||
+      (typeof window.getCurrentMasterKey === "function"
+        ? window.getCurrentMasterKey()
+        : null);
+
+    if (
+      targetKey &&
+      window.MASTER_NODES_DATA &&
+      window.MASTER_NODES_DATA[targetKey]
+    ) {
+      window.MASTER_NODES_DATA[targetKey].weather = weatherPayload;
+      if (typeof window.saveMasterNodesToStorage === "function") {
+        window.saveMasterNodesToStorage();
+      }
+    }
+
+    const activeKey =
+      typeof window.getCurrentMasterKey === "function"
+        ? window.getCurrentMasterKey()
+        : targetKey;
+
+    if (!targetKey || targetKey === activeKey) {
+      applyWeatherToUI(weatherPayload, locationName);
+    }
+
+    return weatherPayload;
+  } catch (err) {
+    console.error("Lỗi lấy thời tiết theo tọa độ:", err);
+    safeSetInnerText("weather-desc", "Lỗi kết nối thời tiết");
+    return null;
+  }
+}
+
+async function fetchWeather() {
+  const activeKey =
+    typeof window.getCurrentMasterKey === "function"
+      ? window.getCurrentMasterKey()
+      : null;
+  const master =
+    activeKey && window.MASTER_NODES_DATA
+      ? window.MASTER_NODES_DATA[activeKey]
+      : null;
+
+  if (master) {
+    await fetchWeatherByCoords(
+      master.lat,
+      master.lng,
+      master.location,
+      activeKey,
+    );
+  }
 }
 
 async function openWeatherForecastModal() {
@@ -504,94 +660,110 @@ async function openWeatherForecastModal() {
   const container = document.getElementById("forecast-7days-list");
   if (!modal || !container) return;
 
-  const city =
-    document.getElementById("farm-location")?.innerText || "Tien Giang";
-  safeSetInnerText("forecast-modal-city", city);
-
-  container.innerHTML = `
-      <div class="text-center py-8 text-slate-400 font-medium animate-pulse text-xs">
-          <i class="fa-solid fa-spinner fa-spin text-lg mb-2 text-emerald-400"></i>
-          <p>Đang kết nối vệ tinh thời tiết khu vực ${city}...</p>
-      </div>
-  `;
   modal.classList.remove("hidden");
 
-  try {
-    const res = await fetch(
-      `${API_BASE}/weather/forecast?city=${encodeURIComponent(city)}`,
-    );
-    const data = await res.json();
+  const activeKey =
+    typeof window.getCurrentMasterKey === "function"
+      ? window.getCurrentMasterKey()
+      : null;
+  const master =
+    activeKey && window.MASTER_NODES_DATA
+      ? window.MASTER_NODES_DATA[activeKey]
+      : null;
 
-    if (!data.forecast || data.forecast.length === 0) {
-      container.innerHTML = `<div class="text-center py-6 text-amber-400 text-xs">${data.message || "Chưa tìm thấy dữ liệu thời tiết."}</div>`;
-      return;
-    }
-
-    container.innerHTML = "";
-    const daysOfWeek = [
-      "Chủ Nhật",
-      "Thứ Hai",
-      "Thứ Ba",
-      "Thứ Tư",
-      "Thứ Năm",
-      "Thứ Sáu",
-      "Thứ Bảy",
-    ];
-
-    data.forecast.forEach((dayData, i) => {
-      const dateObj = new Date(dayData.date);
-      const dayName = i === 0 ? "Hôm nay" : daysOfWeek[dateObj.getDay()];
-      const dateFormatted = `${dateObj.getDate()}/${dateObj.getMonth() + 1}`;
-      const iconClass = getWeatherIconClass(dayData.icon_code);
-
-      let hourlyHTML = dayData.hourly
-        .map((h) => {
-          const hIconClass = getWeatherIconClass(h.icon);
-          return `
-              <div class="bg-slate-900/90 p-2.5 rounded-xl text-center border border-slate-700/60 shadow-inner">
-                  <p class="text-[11px] text-slate-400 font-mono font-bold">${h.time}</p>
-                  <div class="my-1 text-base"><i class="fa-solid ${hIconClass}"></i></div>
-                  <p class="text-xs font-bold text-amber-300">${h.temp}</p>
-                  <p class="text-[10px] text-blue-400 mt-0.5">${h.humidity}</p>
-              </div>
-          `;
-        })
-        .join("");
-
-      container.innerHTML += `
-        <div class="bg-slate-800/90 rounded-xl border border-slate-700/80 overflow-hidden shadow">
-            <div onclick="toggleHourlyForecast(${i})" class="p-4 flex items-center justify-between cursor-pointer hover:bg-slate-700/50 transition select-none">
-                <div class="flex items-center space-x-3">
-                    <div class="text-2xl w-8 text-center"><i class="fa-solid ${iconClass}"></i></div>
-                    <div>
-                        <p class="font-bold text-slate-200 text-sm">${dayName} <span class="text-slate-400 font-normal">(${dateFormatted})</span></p>
-                        <p class="text-xs text-slate-400 mt-0.5">${dayData.description}</p>
-                    </div>
-                </div>
-                <div class="flex items-center space-x-4 text-right">
-                    <div>
-                        <p class="font-bold text-amber-300 text-sm">${dayData.temp_range}</p>
-                        <p class="text-xs text-blue-400">Độ ẩm TB: ${dayData.avg_humidity}</p>
-                    </div>
-                    <i id="arrow-icon-${i}" class="fa-solid fa-chevron-down text-slate-400 text-sm transition-transform duration-300"></i>
-                </div>
-            </div>
-
-            <div id="hourly-container-${i}" class="hidden bg-slate-950/70 p-4 border-t border-slate-700/60">
-                <p class="text-xs font-bold text-emerald-400 mb-2.5 flex items-center space-x-1.5">
-                    <i class="fa-regular fa-clock"></i>
-                    <span>Dự báo các khung giờ trong ngày (${dayName} - ${dateFormatted}):</span>
-                </p>
-                <div class="grid grid-cols-3 sm:grid-cols-6 gap-2.5">
-                    ${hourlyHTML}
-                </div>
-            </div>
-        </div>
-      `;
-    });
-  } catch (err) {
-    container.innerHTML = `<div class="text-center py-6 text-red-400 text-xs">Lỗi kết nối máy chủ thời tiết!</div>`;
+  if (!master) {
+    safeSetInnerText("forecast-modal-city", "Chưa có trạm");
+    container.innerHTML = `<div class="text-center py-8 text-amber-400 text-xs">Bạn chưa tạo Trạm Master nào. Hãy nhấn '+ Thêm Trạm Master' để xem dự báo thời tiết.</div>`;
+    return;
   }
+
+  const locationName = master.location || "Nông trại";
+  safeSetInnerText("forecast-modal-city", locationName);
+
+  let weatherData = master.weather;
+
+  if (!weatherData || !weatherData.daily || weatherData.daily.length === 0) {
+    container.innerHTML = `
+      <div class="text-center py-8 text-slate-400 font-medium animate-pulse text-xs">
+        <i class="fa-solid fa-spinner fa-spin text-lg mb-2 text-emerald-400"></i>
+        <p>Đang tải dự báo thời tiết khu vực ${locationName}...</p>
+      </div>
+    `;
+    weatherData = await fetchWeatherByCoords(
+      master.lat,
+      master.lng,
+      master.location,
+      activeKey,
+    );
+  }
+
+  if (!weatherData || !weatherData.daily || weatherData.daily.length === 0) {
+    container.innerHTML = `<div class="text-center py-6 text-amber-400 text-xs">Không thể kết nối máy chủ thời tiết. Vui lòng thử lại sau.</div>`;
+    return;
+  }
+
+  container.innerHTML = "";
+  const daysOfWeek = [
+    "Chủ Nhật",
+    "Thứ Hai",
+    "Thứ Ba",
+    "Thứ Tư",
+    "Thứ Năm",
+    "Thứ Sáu",
+    "Thứ Bảy",
+  ];
+
+  weatherData.daily.forEach((dayData, i) => {
+    const [y, m, d] = dayData.date.split("-").map(Number);
+    const dateObj = new Date(y, m - 1, d);
+    const dayName = i === 0 ? "Hôm nay" : daysOfWeek[dateObj.getDay()];
+    const dateFormatted = `${String(d).padStart(2, "0")}/${String(m).padStart(2, "0")}`;
+
+    const hourlyHTML = dayData.hourly
+      .map(
+        (h) => `
+          <div class="bg-slate-900/90 p-2.5 rounded-xl text-center border border-slate-700/60 shadow-inner">
+            <p class="text-[11px] text-slate-400 font-mono font-bold">${h.time}</p>
+            <div class="my-1 text-base"><i class="fa-solid ${h.icon}"></i></div>
+            <p class="text-xs font-bold text-amber-300">${h.temp}</p>
+            <p class="text-[10px] text-blue-400 mt-0.5"><i class="fa-solid fa-droplet text-[9px]"></i> ${h.hum}</p>
+            <p class="text-[10px] text-cyan-300 mt-0.5"><i class="fa-solid fa-umbrella text-[9px]"></i> ${h.rain}</p>
+          </div>
+        `,
+      )
+      .join("");
+
+    container.innerHTML += `
+      <div class="bg-slate-800/90 rounded-xl border border-slate-700/80 overflow-hidden shadow">
+        <div onclick="toggleHourlyForecast(${i})" class="p-4 flex items-center justify-between cursor-pointer hover:bg-slate-700/50 transition select-none">
+          <div class="flex items-center space-x-3">
+            <div class="text-2xl w-8 text-center"><i class="fa-solid ${dayData.icon}"></i></div>
+            <div>
+              <p class="font-bold text-slate-200 text-sm">${dayName} <span class="text-slate-400 font-normal">(${dateFormatted})</span></p>
+              <p class="text-xs text-slate-400 mt-0.5">${dayData.description}</p>
+            </div>
+          </div>
+          <div class="flex items-center space-x-4 text-right">
+            <div>
+              <p class="font-bold text-amber-300 text-sm">${dayData.tempRange}</p>
+              <p class="text-xs text-blue-400">Độ ẩm TB: ${dayData.avgHumidity} • Mưa: ${dayData.rainProb}%</p>
+            </div>
+            <i id="arrow-icon-${i}" class="fa-solid fa-chevron-down text-slate-400 text-sm transition-transform duration-300" style="${i === 0 ? "transform: rotate(180deg);" : ""}"></i>
+          </div>
+        </div>
+
+        <div id="hourly-container-${i}" class="${i === 0 ? "" : "hidden"} bg-slate-950/70 p-4 border-t border-slate-700/60">
+          <p class="text-xs font-bold text-emerald-400 mb-2.5 flex items-center space-x-1.5">
+            <i class="fa-regular fa-clock"></i>
+            <span>Dự báo các khung giờ trong ngày (${dayName} - ${dateFormatted}):</span>
+          </p>
+          <div class="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-8 gap-2.5">
+            ${hourlyHTML}
+          </div>
+        </div>
+      </div>
+    `;
+  });
 }
 
 function toggleHourlyForecast(index) {
@@ -745,6 +917,9 @@ window.handleAddSlaveNode = handleAddSlaveNode;
 window.exportExcel = exportExcel;
 window.toggleChatbox = toggleChatbox;
 window.sendChatMessage = sendChatMessage;
+window.applyWeatherToUI = applyWeatherToUI;
+window.fetchWeatherByCoords = fetchWeatherByCoords;
+window.fetchWeather = fetchWeather;
 window.openWeatherForecastModal = openWeatherForecastModal;
 window.closeWeatherForecastModal = closeWeatherForecastModal;
 window.toggleHourlyForecast = toggleHourlyForecast;
